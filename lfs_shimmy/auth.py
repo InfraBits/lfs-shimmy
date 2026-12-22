@@ -31,22 +31,22 @@ import base64
 import hashlib
 
 from fastapi import HTTPException, Request
-from lfs_shimmy.config import settings, ProjectSettings
+
+from lfs_shimmy.config import ProjectSettings, settings
 
 
 def get_login_details(request: Request) -> tuple[str | None, str | None]:
-    if authorization_header := request.headers.get("Authorization"):
-        if authorization_header.startswith("Basic "):
-            authorization_header = authorization_header.removeprefix("Basic ")
+    if (authorization_header := request.headers.get("Authorization")) and authorization_header.startswith("Basic "):
+        authorization_header = authorization_header.removeprefix("Basic ")
 
-            try:
-                credentials = base64.b64decode(authorization_header).decode("utf-8")
-            except (ValueError, UnicodeDecodeError):
-                return None, None
+        try:
+            credentials = base64.b64decode(authorization_header).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return None, None
 
-            if ":" in credentials:
-                username, password = credentials.split(":", 1)
-                return username, password
+        if ":" in credentials:
+            username, password = credentials.split(":", 1)
+            return username, password
     return None, None
 
 

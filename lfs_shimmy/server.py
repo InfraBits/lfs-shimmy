@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 LFS Shimmy
 
@@ -30,25 +29,26 @@ SOFTWARE.
 
 import asyncio
 import logging
-from fastapi import FastAPI, Depends, Request
-from fastapi.responses import Response
+from typing import Annotated
 
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import Response
 from starlette import status
 
 from lfs_shimmy.auth import require_valid_user
 from lfs_shimmy.config import ProjectSettings
 from lfs_shimmy.models import (
     BatchRequest,
-    VerifyRequest,
-    LFSObject,
-    ObjectErrorResponse,
-    DownloadObjectResponse,
-    ObjectResponse,
-    UploadObjectResponse,
     BatchResponse,
     BatchResponseObject,
+    DownloadObjectResponse,
+    LFSObject,
+    ObjectErrorResponse,
+    ObjectResponse,
+    UploadObjectResponse,
+    VerifyRequest,
 )
-from lfs_shimmy.storage import _generate_presigned_url, _object_exists, PRESIGNED_URL_EXPIRES_IN
+from lfs_shimmy.storage import PRESIGNED_URL_EXPIRES_IN, _generate_presigned_url, _object_exists
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +106,7 @@ async def batch(
     body: BatchRequest,
     request: Request,
     response: Response,
-    project_settings=Depends(require_valid_user),
+    project_settings: Annotated[ProjectSettings, Depends(require_valid_user)],
 ) -> BatchResponse | ObjectErrorResponse:
     """Git LFS API endpoint."""
     # We only implement the basic transfer adapter
@@ -136,7 +136,11 @@ async def batch(
 
 @app.post("/{project}/{repo}/verify")
 def verify(
-    project: str, repo: str, body: VerifyRequest, response: Response, project_settings=Depends(require_valid_user)
+    project: str,
+    repo: str,
+    body: VerifyRequest,
+    response: Response,
+    project_settings: Annotated[ProjectSettings, Depends(require_valid_user)],
 ):
     """Object verification API endpoint."""
     logger.info(f"Handling {body.oid} verification")

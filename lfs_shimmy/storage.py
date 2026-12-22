@@ -27,11 +27,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
-import boto3
 import logging
+
+import boto3
 from botocore.exceptions import ClientError
 
-from lfs_shimmy.config import settings, ProjectSettings
+from lfs_shimmy.config import ProjectSettings, settings
 from lfs_shimmy.models import LFSObject
 
 logger = logging.getLogger(__name__)
