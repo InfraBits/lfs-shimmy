@@ -27,7 +27,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, JsonConfigSettingsSource, PydanticBaseSettingsSource, SettingsConfigDict
 
 
@@ -40,7 +40,7 @@ class AwsSettings(BaseSettings):
     secret_access_key: str | None = None
 
 
-class ProjectSettings(BaseSettings):
+class ProjectSettings(BaseModel):
     bucket_name: str
     prefix: str | None = None
     authorized_users: list[str] = Field(default_factory=list)
