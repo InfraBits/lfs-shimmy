@@ -32,120 +32,129 @@ import logging
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
 from starlette import status
+from starlette.exceptions import HTTPException
 
 from lfs_shimmy.auth import require_valid_user
-from lfs_shimmy.config import ProjectSettings
 from lfs_shimmy.models import (
     BatchRequest,
     BatchResponse,
     BatchResponseObject,
-    DownloadObjectResponse,
+    DownloadActions,
+    ErrorResponse,
     LFSObject,
-    ObjectErrorResponse,
-    ObjectResponse,
-    UploadObjectResponse,
-    VerifyRequest,
+    ObjectAction,
+    ObjectError,
+    Repository,
+    UploadActions,
 )
-from lfs_shimmy.storage import PRESIGNED_URL_EXPIRES_IN, _generate_presigned_url, _object_exists
+from lfs_shimmy.storage import PRESIGNED_URL_EXPIRES_IN, generate_presigned_url, get_object_size
 
 logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
 
-async def _handle_object_upload(
-    project_settings: ProjectSettings, project: str, repo: str, lfs_object: LFSObject, verify_url: str
-) -> BatchResponseObject:
-    """Generate pre-signed urls for an upload request, using the S3 API."""
-    logger.info(f"Handling upload for {project}/{repo}: {lfs_object.oid}")
-    signed_url = await asyncio.to_thread(_generate_presigned_url, "put_object", project_settings, repo, lfs_object)
+def _error_response(status_code: int, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    """Build an error response in the Git LFS format."""
+    return JSONResponse(status_code=status_code, content=ErrorResponse(message=message).model_dump(), headers=headers)
 
-    logger.debug(f"Returning {signed_url} for {lfs_object.oid} upload ({verify_url})")
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    return _error_response(exc.status_code, str(exc.detail), exc.headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    logger.warning("Invalid request: %s", exc.errors())
+    return _error_response(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid request")
+
+
+async def _handle_object_upload(repository: Repository, lfs_object: LFSObject, verify_url: str) -> BatchResponseObject:
+    """Generate pre-signed urls for an upload request, using the S3 API."""
+    logger.info("Handling upload for %s: %s", repository.path, lfs_object.oid)
+
+    # Per the batch API spec, actions are omitted for objects the server already has, so the client skips them
+    if await asyncio.to_thread(get_object_size, repository, lfs_object.oid) is not None:
+        logger.debug("Object already exists for %s: %s", repository.path, lfs_object.oid)
+        return BatchResponseObject(oid=lfs_object.oid, size=lfs_object.size)
+
     return BatchResponseObject(
         oid=lfs_object.oid,
         size=lfs_object.size,
-        actions=UploadObjectResponse(
-            upload=ObjectResponse(href=signed_url, expires_in=PRESIGNED_URL_EXPIRES_IN),
-            verify=ObjectResponse(href=verify_url, expires_in=PRESIGNED_URL_EXPIRES_IN),
+        actions=UploadActions(
+            upload=ObjectAction(
+                href=generate_presigned_url("put_object", repository, lfs_object),
+                expires_in=PRESIGNED_URL_EXPIRES_IN,
+            ),
+            verify=ObjectAction(href=verify_url),
         ),
     )
 
 
-async def _handle_object_download(
-    project_settings: ProjectSettings, project: str, repo: str, lfs_object: LFSObject
-) -> BatchResponseObject:
+async def _handle_object_download(repository: Repository, lfs_object: LFSObject) -> BatchResponseObject:
     """Generate pre-signed urls for a download request, using the S3 API."""
-    logger.info(f"Handling download for {project}/{repo}: {lfs_object.oid}")
+    logger.info("Handling download for %s: %s", repository.path, lfs_object.oid)
 
-    exists = await asyncio.to_thread(_object_exists, project_settings, repo, lfs_object.oid)
-    if exists:
-        signed_url = await asyncio.to_thread(_generate_presigned_url, "get_object", project_settings, repo, lfs_object)
-        logger.debug(f"Returning {signed_url} for {lfs_object.oid} download")
+    if await asyncio.to_thread(get_object_size, repository, lfs_object.oid) is None:
+        logger.warning("Missing object for %s: %s", repository.path, lfs_object.oid)
         return BatchResponseObject(
             oid=lfs_object.oid,
             size=lfs_object.size,
-            actions=DownloadObjectResponse(
-                download=ObjectResponse(href=signed_url, expires_in=PRESIGNED_URL_EXPIRES_IN)
-            ),
+            error=ObjectError(code=status.HTTP_404_NOT_FOUND, message="Object missing from store"),
         )
 
-    logger.warning(f"Missing object for {project}/{repo}: {lfs_object.oid}")
     return BatchResponseObject(
         oid=lfs_object.oid,
         size=lfs_object.size,
-        errors=ObjectErrorResponse(code=404, message="Object missing from store"),
+        actions=DownloadActions(
+            download=ObjectAction(
+                href=generate_presigned_url("get_object", repository, lfs_object),
+                expires_in=PRESIGNED_URL_EXPIRES_IN,
+            )
+        ),
     )
 
 
-@app.post("/{project}/{repo}/objects/batch")
+@app.post("/{project}/{repo}/objects/batch", response_model=None)
 async def batch(
     project: str,
     repo: str,
     body: BatchRequest,
     request: Request,
-    response: Response,
-    project_settings: Annotated[ProjectSettings, Depends(require_valid_user)],
-) -> BatchResponse | ObjectErrorResponse:
+    repository: Annotated[Repository, Depends(require_valid_user)],
+) -> JSONResponse:
     """Git LFS API endpoint."""
     # We only implement the basic transfer adapter
     if "basic" not in body.transfers:
-        logger.warning(f"Unsupported transfers type: {body.transfers}")
-        response.status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
-        return ObjectErrorResponse(message="Unsupported transfer method")
-
-    # Per https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md `operation` - Should be `download` or `upload`.
-    if body.operation not in ("upload", "download"):
-        logger.warning(f"Unsupported operation: {body.operation}")
-        response.status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
-        return ObjectErrorResponse(message="Invalid operation")
-
-    current_host = request.headers.get("host", request.url.hostname)
-    verify_url = f"{request.url.scheme}://{current_host}/{project}/{repo}/verify"
+        logger.warning("Unsupported transfers type: %s", body.transfers)
+        return _error_response(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unsupported transfer method")
 
     if body.operation == "download":
-        tasks = [_handle_object_download(project_settings, project, repo, obj) for obj in body.objects]
+        tasks = [_handle_object_download(repository, obj) for obj in body.objects]
     else:
-        tasks = [_handle_object_upload(project_settings, project, repo, obj, verify_url) for obj in body.objects]
+        verify_url = str(request.url_for("verify", project=project, repo=repo))
+        tasks = [_handle_object_upload(repository, obj, verify_url) for obj in body.objects]
 
-    response_objects = await asyncio.gather(*tasks)
+    response = BatchResponse(transfer="basic", objects=await asyncio.gather(*tasks))
+    return JSONResponse(content=response.model_dump(exclude_none=True))
 
-    return BatchResponse(transfer="basic", objects=response_objects)
 
-
-@app.post("/{project}/{repo}/verify")
-def verify(
-    project: str,
-    repo: str,
-    body: VerifyRequest,
-    response: Response,
-    project_settings: Annotated[ProjectSettings, Depends(require_valid_user)],
-):
+@app.post("/{project}/{repo}/verify", response_model=None)
+async def verify(
+    body: LFSObject,
+    repository: Annotated[Repository, Depends(require_valid_user)],
+) -> Response:
     """Object verification API endpoint."""
-    logger.info(f"Handling {body.oid} verification")
-    if _object_exists(project_settings, repo, body.oid):
-        return Response(status_code=200)
+    logger.info("Handling verification for %s: %s", repository.path, body.oid)
 
-    response.status_code = status.HTTP_404_NOT_FOUND
-    return ObjectErrorResponse(message="Object missing from store")
+    size = await asyncio.to_thread(get_object_size, repository, body.oid)
+    if size is None:
+        return _error_response(status.HTTP_404_NOT_FOUND, "Object missing from store")
+    if size != body.size:
+        logger.warning("Size mismatch for %s: %s (%d != %d)", repository.path, body.oid, size, body.size)
+        return _error_response(status.HTTP_422_UNPROCESSABLE_CONTENT, "Object size mismatch")
+    return Response(status_code=status.HTTP_200_OK)

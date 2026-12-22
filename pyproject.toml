@@ -23,6 +23,9 @@ bandit = "^1.9.4"
 [tool.ruff]
 line-length = 120
 
+[tool.ruff.lint]
+extend-select = ["G"]
+
 [tool.black]
 line-length = 120
 

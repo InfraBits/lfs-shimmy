@@ -27,49 +27,67 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+from dataclasses import dataclass
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+from lfs_shimmy.config import ProjectSettings
+
+
+@dataclass(frozen=True)
+class Repository:
+    """An authorised repository, along with the settings for the project it belongs to."""
+
+    project: str
+    name: str
+    settings: ProjectSettings
+
+    @property
+    def path(self) -> str:
+        return f"{self.project}/{self.name}"
 
 
 class LFSObject(BaseModel):
-    oid: str
-    size: int
+    # Per https://github.com/git-lfs/git-lfs/blob/main/docs/spec.md the oid is a lowercase hex sha256 hash.
+    oid: str = Field(pattern=r"^[0-9a-f]{64}$")
+    size: int = Field(ge=0)
 
 
 class BatchRequest(BaseModel):
-    transfers: list[str] = Field(default=list)
-    operation: str
+    transfers: list[str] = Field(default_factory=lambda: ["basic"])
+    operation: Literal["upload", "download"]
     objects: list[LFSObject]
 
 
-class VerifyRequest(BaseModel):
-    oid: str
-    size: int
-
-
-class ObjectErrorResponse(BaseModel):
-    code: int | None = Field(default=None, exclude=True)
+class ErrorResponse(BaseModel):
     message: str
 
 
-class ObjectResponse(BaseModel):
+class ObjectError(BaseModel):
+    code: int
+    message: str
+
+
+class ObjectAction(BaseModel):
     href: str
-    expires_in: int
+    expires_in: int | None = None
 
 
-class DownloadObjectResponse(BaseModel):
-    download: ObjectResponse
+class DownloadActions(BaseModel):
+    download: ObjectAction
 
 
-class UploadObjectResponse(BaseModel):
-    upload: ObjectResponse
-    verify: ObjectResponse
+class UploadActions(BaseModel):
+    upload: ObjectAction
+    verify: ObjectAction
 
 
 class BatchResponseObject(BaseModel):
     oid: str
     size: int
-    actions: UploadObjectResponse | DownloadObjectResponse | None = None
-    errors: ObjectErrorResponse | None = None
+    actions: UploadActions | DownloadActions | None = None
+    error: ObjectError | None = None
     authenticated: bool = Field(default=False)
 
 

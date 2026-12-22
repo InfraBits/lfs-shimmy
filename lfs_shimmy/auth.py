@@ -29,10 +29,12 @@ SOFTWARE.
 
 import base64
 import hashlib
+import hmac
 
 from fastapi import HTTPException, Request
 
-from lfs_shimmy.config import ProjectSettings, settings
+from lfs_shimmy.config import settings
+from lfs_shimmy.models import Repository
 
 
 def get_login_details(request: Request) -> tuple[str | None, str | None]:
@@ -50,21 +52,26 @@ def get_login_details(request: Request) -> tuple[str | None, str | None]:
     return None, None
 
 
-def have_valid_login_details(username: str, password: str) -> bool:
+def have_valid_login_details(username: str | None, password: str | None) -> bool:
+    if username is None or password is None:
+        return False
+
     if user_passwords := settings.users.get(username):
         hashed_password = hashlib.sha256(password.encode("utf-8")).hexdigest()
-        return hashed_password in user_passwords
+        return any(hmac.compare_digest(hashed_password, user_password) for user_password in user_passwords)
     return False
 
 
-def require_valid_user(project: str, repo: str, request: Request) -> ProjectSettings:
+def require_valid_user(project: str, repo: str, request: Request) -> Repository:
     username, password = get_login_details(request)
     if not have_valid_login_details(username, password):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+        raise HTTPException(
+            status_code=401, detail="Unauthorized", headers={"WWW-Authenticate": 'Basic realm="lfs-shimmy"'}
+        )
 
     if project_settings := settings.projects.get(f"{project}/{repo}"):
         if username not in project_settings.authorized_users:
             raise HTTPException(status_code=403, detail="Access Denied")
-        return project_settings
+        return Repository(project=project, name=repo, settings=project_settings)
 
     raise HTTPException(status_code=404, detail="Unknown Project")
