@@ -6,6 +6,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: infrabits/ci-create-renovate-release@272b5bb5362a4bfc382e2eb9467b9733df321cf7 # v1.9.0
+      - uses: infrabits/ci-create-renovate-release@ee01aeac230f039e6788848a5e0185532bc036dc # v2.2.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
